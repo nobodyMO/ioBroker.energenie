@@ -1,22 +1,80 @@
 'use strict';
 
 /*
- * Created with @iobroker/create-adapter v2.1.1
+ * ioBroker adapter for EnerGenie PMS-LAN power sockets (native protocol)
  */
 
-// The adapter-core module gives you access to the core ioBroker functions
-// you need to create an adapter
 const utils = require('@iobroker/adapter-core');
 const net = require('net');
-var obj;
-// Load your modules here, e.g.:
-// const fs = require("fs");
+const protocol = require('./lib/protocol');
+
+const SOCKETS = ['SOCKET_A', 'SOCKET_B', 'SOCKET_C', 'SOCKET_D'];
+const IO_TIMEOUT = 10000; // device does not answer on wrong password -> timeout is essential
+const MIN_POLL = 2000;
+
+/**
+ * Small helper that reads exactly n bytes from a socket (TCP may split or merge packets).
+ */
+class ByteReader {
+    /**
+     * @param {net.Socket} socket
+     */
+    constructor(socket) {
+        this.buffer = Buffer.alloc(0);
+        this.waiter = null;
+        this.error = null;
+        socket.on('data', (chunk) => {
+            this.buffer = Buffer.concat([this.buffer, chunk]);
+            this._check();
+        });
+        socket.on('error', (err) => this._fail(err));
+        socket.on('close', () => this._fail(new Error('connection closed by device')));
+    }
+
+    _fail(err) {
+        if (!this.error) this.error = err;
+        if (this.waiter) {
+            const w = this.waiter;
+            this.waiter = null;
+            clearTimeout(w.timer);
+            w.reject(this.error);
+        }
+    }
+
+    _check() {
+        if (this.waiter && this.buffer.length >= this.waiter.n) {
+            const w = this.waiter;
+            this.waiter = null;
+            clearTimeout(w.timer);
+            const out = this.buffer.subarray(0, w.n);
+            this.buffer = this.buffer.subarray(w.n);
+            w.resolve(Buffer.from(out));
+        }
+    }
+
+    /**
+     * @param {number} n
+     * @param {number} timeout
+     * @returns {Promise<Buffer>}
+     */
+    read(n, timeout) {
+        return new Promise((resolve, reject) => {
+            if (this.buffer.length >= n) {
+                const out = this.buffer.subarray(0, n);
+                this.buffer = this.buffer.subarray(n);
+                return resolve(Buffer.from(out));
+            }
+            if (this.error) return reject(this.error);
+            const timer = setTimeout(() => {
+                this.waiter = null;
+                reject(new Error(`timeout waiting for ${n} bytes (wrong password?)`));
+            }, timeout);
+            this.waiter = { n, resolve, reject, timer };
+        });
+    }
+}
 
 class Energenie extends utils.Adapter {
-    
-	
-
-
     /**
      * @param {Partial<utils.AdapterOptions>} [options={}]
      */
@@ -25,359 +83,241 @@ class Energenie extends utils.Adapter {
             ...options,
             name: 'energenie',
         });
-		
-		this.client = new net.Socket();
-		this.step=0;
-		this.task=null;
-		obj=this;		
+
+        this.ip = '';
+        this.port = 5000;
+        this.pollInterval = 10000;
+        this.key = protocol.buildKey('');
+        this.pollTimer = null;
+        this.commandTimer = null;
+        this.polling = false;
+        this.repoll = false;
+        this.stopped = false;
+        this.connected = null;
+        this.currentSocket = null;
+
         this.on('ready', this.onReady.bind(this));
         this.on('stateChange', this.onStateChange.bind(this));
         this.on('unload', this.onUnload.bind(this));
-		this.client.on('data',this.onIncommingData);
-		this.client.on('close',this.connectionClose);
-		this.client.on('error',this.connectionError);
-
     }
 
-    /**
-     * Is called when databases are connected and adapter received configuration.
-     */
     async onReady() {
-        // Initialize your adapter here
+        const ip = String(this.config.ipAddress || '').trim();
+        const port = parseInt(String(this.config.port), 10) || 5000;
+        let poll = parseInt(String(this.config.poll), 10) || 10000;
+        if (poll < MIN_POLL) poll = MIN_POLL;
 
-        // The adapters config (in the instance object everything under the attribute "native") is accessible via
-        // this.config:
-        this.log.info('config ip address: ' + this.config.ipAddress);
-        this.log.info('config port: ' + this.config.port);
-        this.log.info('config poll interval: ' + this.config.poll);
-		this.key=[32,32,32,32,32,32,32,32];
-		for (var i= 0; i < this.config.pass.length; i++) {
-				this.key[i] = this.config.pass.charCodeAt(i);
-		}
+        this.ip = ip;
+        this.port = port;
+        this.pollInterval = poll;
+        this.key = protocol.buildKey(this.config.pass);
 
-        /*
-        For every state in the system there has to be also an object of type state
-        Here a simple template for a boolean variable named "testVariable"
-        Because every adapter instance uses its own unique namespace variable names can't collide with other adapters variables
-        */
-        await this.setObjectNotExistsAsync('SOCKET_A', {
-            type: 'state',
-            common: {
-                name: 'Switch state of socket',
-                type: 'boolean',
-                role: 'state',
-                read: true,
-                write: true,
-            },
-            native: {},
-        });
-        await this.setObjectNotExistsAsync('SOCKET_B', {
-            type: 'state',
-            common: {
-                name: 'Switch state of socket',
-                type: 'boolean',
-                role: 'state',
-                read: true,
-                write: true,
-            },
-            native: {},
-        });
-        await this.setObjectNotExistsAsync('SOCKET_C', {
-            type: 'state',
-            common: {
-                name: 'Switch state of socket',
-                type: 'boolean',
-                role: 'state',
-                read: true,
-                write: true,
-            },
-            native: {},
-        });
-        await this.setObjectNotExistsAsync('SOCKET_D', {
-            type: 'state',
-            common: {
-                name: 'Switch state of socket',
-                type: 'boolean',
-                role: 'state',
-                read: true,
-                write: true,
-            },
-            native: {},
-        });
+        this.log.info(`config ip address: ${ip}, port: ${port}, poll interval: ${poll} ms`);
 
+        for (const id of SOCKETS) {
+            await this.setObjectNotExistsAsync(id, {
+                type: 'state',
+                common: {
+                    name: `Switch state of socket ${id.slice(-1)}`,
+                    type: 'boolean',
+                    role: 'switch',
+                    read: true,
+                    write: true,
+                },
+                native: {},
+            });
+        }
 
-        // In order to get state updates, you need to subscribe to them. The following line adds a subscription for our variable we have created above.
-		
-        this.subscribeStates('*');
- 		
-        // You can also add a subscription for multiple states. The following line watches all states starting with "lights."
-        // this.subscribeStates('lights.*');
-        // Or, if you really must, you can also watch all states. Don't do this if you don't need to. Otherwise this will cause a lot of unnecessary load on the system:
-        // this.subscribeStates('*');
+        await this.setConnected(false);
 
-        /*
-            setState examples
-            you will notice that each setState will cause the stateChange event to fire (because of above subscribeStates cmd)
-        */
-        // the variable testVariable is set to true as command (ack=false)
-        //await this.setStateAsync('testVariable', true);
+        if (!ip || !net.isIP(ip) && ip.length < 3) {
+            this.log.error('No valid IP address / hostname configured - adapter stays idle');
+            return;
+        }
 
-        // same thing, but the value is flagged "ack"
-        // ack should be always set to true if the value is received from or acknowledged from the target system
-        //await this.setStateAsync('testVariable', { val: true, ack: true });
-
-        // same thing, but the state is deleted after 30s (getState will return null afterwards)
-        //await this.setStateAsync('testVariable', { val: true, ack: true, expire: 30 });
-		this.setState('info.connection', false,true);			
-
-		if (this.config.ipAddress.length>6 && Number.isInteger(this.config.port)){
-			this.interval=setInterval(this.pollStates, this.config.poll || 10000);
-		} else {
-		}
+        this.subscribeStates('SOCKET_*');
+        this.schedulePoll(500);
     }
 
-    pollStates (){
-		obj.log.debug('Start polling');
-		obj.client.setTimeout(10000, (e) => {client.end();}); // connection timeout is critical because server does't answer on wrong pass or packets
-
-		obj.client.connect(obj.config.port, obj.config.ipAddress, function() {
-  		    obj.setState('info.connection', true,true);
-			obj.step=0;
-			const hexString = "11";
-			const rawHex = Buffer.from(hexString, 'hex');
-			obj.client.write(rawHex);
-		});
-	
-	}
+    /**
+     * @param {boolean} value
+     */
+    async setConnected(value) {
+        if (this.connected === value) return;
+        this.connected = value;
+        await this.setStateAsync('info.connection', { val: value, ack: true });
+    }
 
     /**
-     * Is called when adapter shuts down - callback has to be called under any circumstances!
+     * @param {number} delay
+     */
+    schedulePoll(delay) {
+        if (this.stopped) return;
+        if (this.pollTimer) clearTimeout(this.pollTimer);
+        this.pollTimer = setTimeout(() => {
+            this.pollTimer = null;
+            this.runPoll();
+        }, delay);
+    }
+
+    async runPoll() {
+        if (this.stopped) return;
+        if (this.polling) {
+            this.repoll = true;
+            return;
+        }
+        this.polling = true;
+        this.repoll = false;
+        try {
+            await this.pollDevice();
+            await this.setConnected(true);
+        } catch (e) {
+            this.log.warn(`Communication with ${this.ip}:${this.port} failed: ${e && e.message ? e.message : e}`);
+            await this.setConnected(false).catch(() => {});
+        } finally {
+            this.polling = false;
+            // a command arrived during the poll -> handle it right away, otherwise normal interval
+            this.schedulePoll(this.repoll ? 200 : this.pollInterval);
+        }
+    }
+
+    /**
+     * Opens a fresh TCP connection, performs the handshake and syncs the states.
+     */
+    async pollDevice() {
+        const socket = new net.Socket();
+        this.currentSocket = socket;
+        const reader = new ByteReader(socket);
+        socket.setNoDelay(true);
+
+        try {
+            await new Promise((resolve, reject) => {
+                const timer = setTimeout(() => reject(new Error('connect timeout')), IO_TIMEOUT);
+                socket.once('error', (err) => {
+                    clearTimeout(timer);
+                    reject(err);
+                });
+                socket.connect(this.port, this.ip, () => {
+                    clearTimeout(timer);
+                    resolve(undefined);
+                });
+            });
+
+            this.log.debug('connected, sending start');
+            socket.write(protocol.START);
+
+            const task = await reader.read(4, IO_TIMEOUT);
+            this.log.debug(`task: ${task.toString('hex')}`);
+            socket.write(protocol.solveTask(task, this.key));
+
+            const status = protocol.parseStatus(await reader.read(4, IO_TIMEOUT), task, this.key);
+            this.log.debug(`status: ${JSON.stringify(status)}`);
+            this.checkStatus(status);
+
+            // determine pending commands (ack=false) and update states that changed on the device
+            /** @type {(boolean|null)[]} */
+            const wanted = [null, null, null, null];
+            let hasCommand = false;
+            for (let i = 0; i < 4; i++) {
+                const devVal = status.states[i];
+                if (devVal === null) continue;
+                const st = await this.getStateAsync(SOCKETS[i]);
+                if (st && st.ack === false && st.val !== null && st.val !== undefined) {
+                    const target = this.toBool(st.val);
+                    if (target !== devVal) {
+                        wanted[i] = target;
+                        hasCommand = true;
+                        continue;
+                    }
+                }
+                if (!st || st.ack === false || st.val !== devVal) {
+                    await this.setStateAsync(SOCKETS[i], { val: devVal, ack: true });
+                }
+            }
+
+            if (hasCommand) {
+                this.log.debug(`sending control: ${JSON.stringify(wanted)}`);
+                socket.write(protocol.buildControl(wanted, task, this.key));
+                const after = protocol.parseStatus(await reader.read(4, IO_TIMEOUT), task, this.key);
+                this.log.debug(`status after control: ${JSON.stringify(after)}`);
+                this.checkStatus(after);
+                for (let i = 0; i < 4; i++) {
+                    if (wanted[i] === null || after.states[i] === null) continue;
+                    if (after.states[i] === wanted[i]) {
+                        await this.setStateAsync(SOCKETS[i], { val: after.states[i], ack: true });
+                    } else {
+                        this.log.info(`${SOCKETS[i]} not switched yet (device busy?), retrying with next poll`);
+                    }
+                }
+            }
+        } finally {
+            this.currentSocket = null;
+            socket.removeAllListeners('data');
+            socket.on('error', () => {}); // ignore late errors (e.g. ECONNRESET) after we are done
+            socket.end();
+            socket.destroy();
+        }
+    }
+
+    /**
+     * Warns if the status could not be decoded (usually wrong password)
+     * @param {{states: (boolean|null)[], raw: number[]}} status
+     */
+    checkStatus(status) {
+        if (status.states.every((s) => s === null)) {
+            throw new Error(`unknown status codes ${status.raw.map((r) => '0x' + r.toString(16)).join(',')} - wrong password?`);
+        }
+    }
+
+    /**
+     * @param {any} val
+     * @returns {boolean}
+     */
+    toBool(val) {
+        if (typeof val === 'string') return val === 'true' || val === '1' || val.toLowerCase() === 'on';
+        return !!val;
+    }
+
+    /**
+     * @param {string} id
+     * @param {ioBroker.State | null | undefined} state
+     */
+    onStateChange(id, state) {
+        if (!state) return;
+        this.log.debug(`state ${id} changed: ${state.val} (ack = ${state.ack})`);
+        if (!state.ack) {
+            // collect several commands for a short moment, then poll
+            if (this.commandTimer) clearTimeout(this.commandTimer);
+            this.commandTimer = setTimeout(() => {
+                this.commandTimer = null;
+                if (this.polling) this.repoll = true;
+                else this.schedulePoll(0);
+            }, 300);
+        }
+    }
+
+    /**
      * @param {() => void} callback
      */
     onUnload(callback) {
         try {
-            // Here you must clear all timeouts or intervals that may still be active
-            // clearTimeout(timeout1);
-            // clearTimeout(timeout2);
-            // ...
-            clearInterval(obj.interval);
-
+            this.stopped = true;
+            if (this.pollTimer) clearTimeout(this.pollTimer);
+            if (this.commandTimer) clearTimeout(this.commandTimer);
+            if (this.currentSocket) this.currentSocket.destroy();
             callback();
         } catch (e) {
             callback();
         }
     }
-
-
-    /**
-     * Is called if a subscribed state changes
-     * @param {string} id
-     * @param {ioBroker.State | null | undefined} state
-     */
-    onStateChange(id, state) {
-		// first release only supports timer based changes because of the 10sec deadtime of the server after changes
-        if (state) {
-            // The state was changed
-            this.log.debug(`state ${id} changed: ${state.val} (ack = ${state.ack})`);
-        } else {
-            // The state was deleted
-            this.log.debug(`state ${id} deleted`);
-        }
-    }
-
-
-    async onIncommingData(data) {
-		if (obj.step==0){
-			var bytes = []; // char codes
-			obj.task=data;
-			for (var i = 0; i < data.length; ++i) {
-			  var code = data[i];	  
-			  bytes = bytes.concat([code]);
-			}
-			
-			let myArray = new Uint16Array(2);
-			myArray[0]=(bytes[0] ^ obj.key[2]) *  obj.key[0] ^ (obj.key[6] | obj.key[4] << 8) ^ bytes[2];
-			myArray[1]=(bytes[1]^obj.key[3])*obj.key[1] ^ (obj.key[7] | obj.key[5] << 8) ^ bytes[3];
-			let arrByte= new Uint8Array(4);
-			arrByte[0]=myArray[0]& 0xff;
-			arrByte[1]=myArray[0] >> 8;
-			arrByte[2]=myArray[1] & 0xff;
-			arrByte[3]=myArray[1] >> 8;
-			const buffer = Buffer.from(arrByte);
-			obj.step=1;
-			obj.client.write(buffer);		
-		} else if (obj.step==1){
-			var state=obj.parseState (data,obj.task,obj.key);
-			obj.step=2;
-			let newStateA=null;
-			let socketA=await obj.getStateAsync('SOCKET_A');
-			if (socketA.ack==false){
-				if (socketA.val!=state[0]){
-					newStateA=socketA.val;
-				} else {
-					await obj.setStateAsync('SOCKET_A', { val: state[0], ack: true });
-				}				
-			} else if (socketA.val!=state[0]){
-				await obj.setStateAsync('SOCKET_A', { val: state[0], ack: true });					
-			}		
-			
-			let newStateB=null;
-			let socketB=await obj.getStateAsync('SOCKET_B');
-			if (socketB.ack==false){
-				if (socketB.val!=state[1]){
-					newStateB=socketB.val;
-				} else {
-					await obj.setStateAsync('SOCKET_B', { val: state[1], ack: true });
-				}				
-			} else if (socketB.val!=state[1]){
-				await obj.setStateAsync('SOCKET_B', { val: state[1], ack: true });					
-			}		
-
-			let newStateC=null;			
-			let socketC=await obj.getStateAsync('SOCKET_C');
-			if (socketC.ack==false){
-				if (socketC.val!=state[2]){
-					newStateC=socketC.val;
-				} else {
-					await obj.setStateAsync('SOCKET_C', { val: state[2], ack: true });
-				}				
-			} else if (socketC.val!=state[2]){
-				await obj.setStateAsync('SOCKET_C', { val: state[2], ack: true });					
-			}		
-			
-			let newStateD=null;
-			let socketD=await obj.getStateAsync('SOCKET_D');
-			if (socketD.ack==false){
-				if (socketD.val!=state[3]){
-					newStateD=socketD.val;
-				} else {
-					await obj.setStateAsync('SOCKET_D', { val: state[3], ack: true });
-				}				
-			} else if (socketD.val!=state[3]){
-				await obj.setStateAsync('SOCKET_D', { val: state[3], ack: true });					
-			}		
-			
-			if (newStateA!=null || newStateB!=null ||newStateC!=null ||newStateD!=null){
-				obj.setStates (obj.client,obj.task,obj.key,newStateA,newStateB,newStateC,newStateD);
-				obj.step=2;
-
-			} else {
-				obj.step=0;
-				obj.client.end ();	
-			}
-			
-		} else if (obj.step==2){
-			var state=obj.parseState (data,obj.task,obj.key);
-			let socketA=await obj.getStateAsync('SOCKET_A');
-			if (socketA.ack==false){
-				if (socketA.val==state[0]){
-					await obj.setStateAsync('SOCKET_A', { val: state[0], ack: true });
-				}				
-			} else if (socketA.val!=state[0]){
-				await obj.setStateAsync('SOCKET_A', { val: state[0], ack: true });					
-			}		
-			
-			let socketB=await obj.getStateAsync('SOCKET_B');
-			if (socketB.ack==false){
-				if (socketB.val==state[1]){
-					await obj.setStateAsync('SOCKET_B', { val: state[1], ack: true });
-				}				
-			} else if (socketB.val!=state[1]){
-				await obj.setStateAsync('SOCKET_B', { val: state[1], ack: true });					
-			}		
-
-			let socketC=await obj.getStateAsync('SOCKET_C');
-			if (socketC.ack==false){
-				if (socketC.val==state[2]){
-					await obj.setStateAsync('SOCKET_C', { val: state[2], ack: true });
-				}				
-			} else if (socketC.val!=state[2]){
-				await obj.setStateAsync('SOCKET_C', { val: state[2], ack: true });					
-			}					
-			let socketD=await obj.getStateAsync('SOCKET_D');
-			if (socketD.ack==false){
-				if (socketD.val==state[3]){
-					await obj.setStateAsync('SOCKET_D', { val: state[3], ack: true });
-				}				
-			} else if (socketD.val!=state[3]){
-				await obj.setStateAsync('SOCKET_D', { val: state[3], ack: true });					
-			}		
-
-
-			obj.step=0;
-			obj.client.end ();
-		} else {
-			obj.log.debug('Received: ' + data);
-		}	
-	}
-	
-	connectionError(err) {
-		obj.log.error('Connection error:' + err);
-		this.setState('info.connection', false,true);					
-		obj.step=0;
-	}
-
-
-	connectionClose() {
-		obj.log.debug('Connection closed');
-		obj.step=0;
-	}
-
-	parseState (data,task,key){
-		var state=[null,null,null,null];
-		var on;
-		for (var i= 0; i < 4; i++) {
-			var stat = ((((data[i] - key[1]) ^ key[0]) - task[3]) ^ task[2]) & 0xff;
-			switch (stat) {
-				case 0x22:
-					on = false; // protocol version 2.0 34
-					break;
-				case 0x11:
-					on = true; // protocol version 2.0 17
-					break;
-				case 0x41:
-					on = true; // protocol version 2.1 65
-					break;
-				case 0x82:
-					on = false; // protocol version 2.1 130
-					break;
-				case 0x51:
-					on = true; // WLAN version 81
-					break;
-				case 0x92:
-					on = false; // WLAN version 146
-					break;
-			}
-			state[3-i] = on;
-		}		
-		return state;
-
-	}
-
-	setStates (client,task,key,socketA=null,socketB=null,socketC=null,socketD=null){
-		var ctrlcrypt = new Uint8Array(4);
-		var val;
-		if (socketA==null) val=0x04; else if (socketA==true) val=0x1; else val = 0x2;
-		ctrlcrypt[3] = (((val ^ task[2]) + task[3]) ^ key[0]) + key[1];
-		if (socketB==null) val=0x04; else if (socketB==true) val=0x1; else val = 0x2;
-		ctrlcrypt[2] = (((val ^ task[2]) + task[3]) ^ key[0]) + key[1];
-		if (socketC==null) val=0x04; else if (socketC==true) val=0x1; else val = 0x2;
-		ctrlcrypt[1] = (((val ^ task[2]) + task[3]) ^ key[0]) + key[1];
-		if (socketD==null) val=0x04; else if (socketD==true) val=0x1; else val = 0x2;
-		ctrlcrypt[0] = (((val ^ task[2]) + task[3]) ^ key[0]) + key[1];
-		const buffer = Buffer.from(ctrlcrypt);
-		client.write(buffer);		
-	}
-	
 }
 
 if (require.main !== module) {
-    // Export the constructor in compact mode
     /**
      * @param {Partial<utils.AdapterOptions>} [options={}]
      */
     module.exports = (options) => new Energenie(options);
+    module.exports.Energenie = Energenie; // for unit tests
 } else {
-    // otherwise start the instance directly
     new Energenie();
 }

@@ -1,8 +1,12 @@
 {
     "common": {
         "name": "energenie",
-        "version": "0.1.0",
+        "version": "0.2.0",
         "news": {
+            "0.2.0": {
+                "en": "Rewrite for current Node.js / js-controller: fresh TCP connection per poll, robust framing, crash fixes, immediate switching, jsonConfig admin page",
+                "de": "Überarbeitung für aktuelles Node.js / js-controller: neue TCP-Verbindung pro Abfrage, robuste Datenverarbeitung, Absturzkorrekturen, sofortiges Schalten, jsonConfig-Konfigurationsseite"
+            },
             "0.0.1": {
                 "en": "initial release",
                 "de": "Erstveröffentlichung",
@@ -50,96 +54,106 @@
         "mode": "daemon",
         "type": "general",
         "compact": true,
-        "materialize": true,
-        "materializeTab": false,
-        "supportCustoms": true,
         "dependencies": [
             {
-                "js-controller": ">=2.0.0"
+                "js-controller": ">=5.0.19"
+            }
+        ],
+        "adminUI": {
+            "config": "json"
+        },
+        "connectionType": "local",
+        "dataSource": "poll",
+        "tier": 3,
+        "globalDependencies": [
+            {
+                "admin": ">=6.13.16"
             }
         ]
     },
     "native": {
-		"ipAddress": "192.168.1.111",
-		"port": 5000,
-        "pass": "",        
-		"poll": 10000
+        "ipAddress": "192.168.1.111",
+        "port": 5000,
+        "pass": "",
+        "poll": 10000
     },
     "objects": [],
     "instanceObjects": [
-		{
-		  "_id": "info",
-		  "type": "channel",
-		  "common": {
-			"name": "Information"
-		  },
-		  "native": {}
-		},
-		{
-		  "_id": "info.connection",
-		  "type": "state",
-		  "common": {
-			"role": "indicator.connected",
-			"name": "If connected to socket",
-			"type": "boolean",
-			"read": true,
-			"write": false,
-			"def": false
-		  },
-		  "native": {}
-		},
-		{
-			"_id": "SOCKET_A",
+        {
+            "_id": "info",
+            "type": "channel",
+            "common": {
+                "name": "Information"
+            },
+            "native": {}
+        },
+        {
+            "_id": "info.connection",
             "type": "state",
             "common": {
-                "role": "state",
-                "name": "Switch state of socket",
+                "role": "indicator.connected",
+                "name": "If connected to socket",
+                "type": "boolean",
+                "read": true,
+                "write": false,
+                "def": false
+            },
+            "native": {}
+        },
+        {
+            "_id": "SOCKET_A",
+            "type": "state",
+            "common": {
+                "role": "switch",
+                "name": "Switch state of socket A",
                 "type": "boolean",
                 "read": true,
                 "write": true,
                 "def": false
             },
-            "native": {}	
-		},
-		{
+            "native": {}
+        },
+        {
             "_id": "SOCKET_B",
             "type": "state",
             "common": {
-                "role": "state",
-                "name": "Switch state of socket",
+                "role": "switch",
+                "name": "Switch state of socket B",
                 "type": "boolean",
                 "read": true,
                 "write": true,
                 "def": false
             },
-            "native": {}	
-		},
-		{
+            "native": {}
+        },
+        {
             "_id": "SOCKET_C",
             "type": "state",
             "common": {
-                "role": "state",
-                "name": "Switch state of socket",
+                "role": "switch",
+                "name": "Switch state of socket C",
                 "type": "boolean",
                 "read": true,
                 "write": true,
                 "def": false
             },
-            "native": {}	
-		},
-		{
+            "native": {}
+        },
+        {
             "_id": "SOCKET_D",
             "type": "state",
             "common": {
-                "role": "state",
-                "name": "Switch state of socket",
+                "role": "switch",
+                "name": "Switch state of socket D",
                 "type": "boolean",
                 "read": true,
                 "write": true,
                 "def": false
             },
-            "native": {}	
-		}		
-	
-	]
+            "native": {}
+        }
+    ],
+    "protectedNative": [
+        "pass"
+    ]
 }
