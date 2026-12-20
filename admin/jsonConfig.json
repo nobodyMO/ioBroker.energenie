@@ -1,0 +1,63 @@
+{
+    "i18n": true,
+    "type": "panel",
+    "items": {
+        "ipAddress": {
+            "type": "text",
+            "label": {
+                "en": "IP address",
+                "de": "IP-Adresse"
+            },
+            "xs": 12,
+            "sm": 12,
+            "md": 6,
+            "lg": 4,
+            "newLine": true
+        },
+        "port": {
+            "type": "number",
+            "label": {
+                "en": "Port",
+                "de": "Port"
+            },
+            "min": 1,
+            "max": 65535,
+            "xs": 12,
+            "sm": 12,
+            "md": 3,
+            "lg": 2
+        },
+        "pass": {
+            "type": "password",
+            "label": {
+                "en": "Password of the EnerGenie device",
+                "de": "Passwort des EnerGenie-Geräts"
+            },
+            "repeat": false,
+            "visible": true,
+            "xs": 12,
+            "sm": 12,
+            "md": 6,
+            "lg": 4,
+            "newLine": true
+        },
+        "poll": {
+            "type": "number",
+            "label": {
+                "en": "Poll interval (ms)",
+                "de": "Abfrageintervall (ms)"
+            },
+            "help": {
+                "en": "Switching commands are sent immediately, independent of the interval",
+                "de": "Schaltbefehle werden unabhängig vom Intervall sofort gesendet"
+            },
+            "min": 2000,
+            "max": 3600000,
+            "xs": 12,
+            "sm": 12,
+            "md": 3,
+            "lg": 2,
+            "newLine": true
+        }
+    }
+}

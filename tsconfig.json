@@ -2,6 +2,7 @@
 {
     "compileOnSave": true,
     "compilerOptions": {
+        "skipLibCheck": true,
         // do not compile anything, this file is just to configure type checking
         "noEmit": true,
 
@@ -9,8 +10,8 @@
         "allowJs": true,
         "checkJs": true,
 
-        "module": "commonjs",
-        "moduleResolution": "node",
+        "module": "node16",
+        "moduleResolution": "node16",
         "esModuleInterop": true,
         // this is necessary for the automatic typing of the adapter config
         "resolveJsonModule": true,

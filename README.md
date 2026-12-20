@@ -1,11 +1,10 @@
-![Logo](admin/template.png)
-# ioBroker.template
+![Logo](admin/energenie.png)
+# ioBroker.energenie
 
 [![NPM version](https://img.shields.io/npm/v/iobroker.energenie.svg)](https://www.npmjs.com/package/iobroker.energenie)
 [![Downloads](https://img.shields.io/npm/dm/iobroker.energenie.svg)](https://www.npmjs.com/package/iobroker.energenie)
 ![Number of Installations](https://iobroker.live/badges/energenie-installed.svg)
 ![Current version in stable repository](https://iobroker.live/badges/energenie-stable.svg)
-[![Dependency Status](https://img.shields.io/david/nobodyMO/iobroker.energenie.svg)](https://david-dm.org/nobodyMO/iobroker.energenie)
 
 [![NPM](https://nodei.co/npm/iobroker.energenie.png?downloads=true)](https://nodei.co/npm/iobroker.energenie/)
 
@@ -14,6 +13,11 @@
 ## enerGenie PMS LAN power socket adapter for ioBroker
 
 This is a simple implementation of an adapter for enerGenie power socket via the native interface (Default port 5000).
+
+* The states `SOCKET_A` … `SOCKET_D` show the switch state of the four sockets.
+* Writing a state with `ack=false` switches the socket immediately; the state is acknowledged as soon as the device reports the new state.
+* If the device does not switch (it has a dead time of a few seconds after a change), the command stays pending and is repeated with the next poll.
+* Requires Node.js >= 18, js-controller >= 5 and admin >= 6.
 
 
 
@@ -25,6 +29,12 @@ This is a simple implementation of an adapter for enerGenie power socket via the
     Placeholder for the next version (at the beginning of the line):
     ### **WORK IN PROGRESS**
 -->
+### 0.2.0 (2026-12-20)
+* (nobodyMO) Rewrite for current Node.js / js-controller: fresh TCP connection per poll, robust TCP framing
+* (nobodyMO) Fixed crashes on connection errors and timeouts, no more writes of undefined state values
+* (nobodyMO) Switching commands are sent immediately instead of waiting for the next poll
+* (nobodyMO) Admin page migrated to jsonConfig, adapter-core 3.x
+
 ### 0.1.0 (2022-04-22)
 * (nobodyMO) initial release
 
